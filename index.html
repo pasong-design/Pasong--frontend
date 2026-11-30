@@ -517,8 +517,8 @@ body{background:#101016;color:#f8f7fb}.mobile-menu-button{display:grid;place-ite
 <audio id="audioPlayer"></audio>
 
 <script>
-const PASONG_API_BASE=""; // Use the same-origin Vercel proxy for PASONG API requests.
-let supabaseClient=null; // Optional client remains disabled unless a public config is explicitly supplied.
+const PASONG_API_BASE=""; // Same-origin PASONG API proxy.
+let supabaseClient=null; // Homepage remains API-first; optional Supabase features are safely disabled without config.
 // Homepage catalogue is loaded from PASONG's public API. It must not depend on
 // /api/public-config or a browser-side Supabase client to display songs.
 let artistMap={},heroSongs=[],heroIndex=0,heroTimer=null,currentPlayingSong=null,previewTimer=null;
@@ -526,8 +526,32 @@ let songPriceLabel="UGX 700",songPriceAmount=700,songPriceCurrency="UGX";
 const audioPlayer=document.getElementById("audioPlayer");
 const esc=v=>String(v??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#039;");
 const cover=s=>s.cover_url||s.cover_image_url||s.cover||s.image_url||"";
-const artist=s=>{const p=artistMap[s.artist_id]||artistMap[s.artist_profile_id]||artistMap[s.artist_user_id];return s.performing_name||s.stage_name||s.artist_name||p?.performing_name||p?.stage_name||"Unknown Artist"};
-async function loadArtistMap(){return artistMap}
+const artist=s=>{const p=artistMap[String(s.artist_id||s.artist_profile_id||s.artist_user_id||"")];return s.performing_name||s.stage_name||s.artist_name||p?.performing_name||p?.stage_name||p?.artist_name||"Unknown Artist"};
+async function loadArtistMap(){
+  // Songs may not include joined artist rows. Fetch the public artist catalogue
+  // independently when the API exposes it; failure must never block music.
+  try{
+    const response=await fetch(`${PASONG_API_BASE}/api/artists`,{headers:{Accept:"application/json"},cache:"force-cache"});
+    if(!response.ok)return artistMap;
+    const payload=await response.json();
+    const rows=Array.isArray(payload)?payload:(payload.artists||payload.data||[]);
+    rows.forEach(profile=>{
+      if(!profile)return;
+      const image=profile.profile_image_url||profile.profile_photo_url||profile.avatar_url||profile.image_url||"";
+      const normalized={...profile,profile_image_url:image};
+      [profile.id,profile.user_id,profile.artist_id].filter(Boolean).forEach(id=>artistMap[String(id)]=normalized);
+    });
+  }catch(error){console.warn("PASONG artist catalogue unavailable; using song artist data.",error)}
+  return artistMap;
+}
+function optimizeImages(root=document){
+  root.querySelectorAll("img").forEach(img=>{
+    if(!img.dataset.pasongFallback){img.dataset.pasongFallback="1";img.addEventListener("error",()=>{if(!img.dataset.fallbackApplied){img.dataset.fallbackApplied="1";img.src="https://placehold.co/300x300/111827/9ca3af?text=PASONG"}},{once:true})}
+    if(!img.hasAttribute("loading"))img.loading="lazy";
+    img.decoding="async";
+    if(!img.hasAttribute("referrerpolicy"))img.referrerPolicy="no-referrer";
+  });
+}
 function addSongToCart(s){if(!s||!s.id){alert("This song cannot be added right now.");return}const key="pasong_cart_v1";let items=[];try{const parsed=JSON.parse(localStorage.getItem(key)||"[]");if(Array.isArray(parsed))items=parsed}catch{}if(items.some(x=>String(x.id)===String(s.id))){alert("This song is already in your PASONG cart.");return}const rawPrice=s.price_ugx??s.price??s.sale_price??s.purchase_price??songPriceAmount;const price=Number(rawPrice);items.push({id:String(s.id),title:s.title||"Untitled",artist:artist(s),cover:cover(s),price:Number.isFinite(price)&&price>=0?price:700,currency:String(s.currency||songPriceCurrency||"UGX").toUpperCase()});try{localStorage.setItem(key,JSON.stringify(items));if(window.updatePasongCartCount)window.updatePasongCartCount();const btn=document.querySelector(`[data-cart-song="${CSS.escape(String(s.id))}"]`);if(btn){btn.textContent="✓ Added to Cart";btn.disabled=true;setTimeout(()=>{btn.textContent="＋ Add to Cart";btn.disabled=false},1400)} }catch(e){alert("PASONG could not save the cart on this device. Please check browser storage settings.");return}}
 function songCard(s){const c=document.createElement("div");c.className="song-card";c.innerHTML=`<div class="cover-wrap"><img src="${esc(cover(s)||"https://via.placeholder.com/500?text=PASONG")}" alt=""><button class="play-overlay" aria-label="Play ${esc(s.title||"song")}">▶</button></div><div class="song-info"><div class="song-title">${esc(s.title||"Untitled")}</div><div class="song-artist">${esc(artist(s))}</div><div class="song-meta"><span class="price">${esc(songPriceLabel)}</span><span class="genre">${esc(s.genre||"Music")}</span></div><button class="add-cart-btn" type="button" data-cart-song="${esc(s.id||"")}">＋ Add to Cart</button></div>`;c.querySelector(".play-overlay").onclick=e=>{e.stopPropagation();if(s.id)location.href=`player.html?id=${encodeURIComponent(s.id)}`};c.querySelector(".add-cart-btn").onclick=e=>{e.stopPropagation();addSongToCart(s)};c.onclick=e=>{if(!e.target.closest("button")&&s.id)location.href=`player.html?id=${encodeURIComponent(s.id)}`};return c}
 function render(id,songs){const c=document.getElementById(id);if(!c)return;c.innerHTML="";(songs||[]).forEach(s=>c.appendChild(songCard(s)));if(!songs?.length)c.innerHTML='<div style="grid-column:1/-1;padding:25px;text-align:center;color:#858592">No music available yet.</div>'}
@@ -536,7 +560,7 @@ function makeMobileList(s,rank=null){const el=document.createElement("a");el.cla
 function renderMobile(id,songs,mode="cards"){const c=document.getElementById(id);if(!c)return;c.innerHTML="";(songs||[]).slice(0,6).forEach((s,i)=>c.appendChild(mode==="cards"?makeMobileSong(s):makeMobileList(s,id==="mobileCharts"?i+1:null)))}
 function renderMobileArtists(artists){const c=document.getElementById("mobileArtists");if(!c)return;c.innerHTML="";(artists||[]).slice(0,8).forEach(a=>{const x=document.createElement("a");x.className="mobile-artist";x.href=`artist.html?id=${encodeURIComponent(a.id)}`;x.innerHTML=`<img src="${esc(a.profile_image_url||a.avatar_url||"https://via.placeholder.com/150?text=Artist")}" alt=""><b>${esc(a.performing_name||a.stage_name||"Artist")}</b><span>Artist</span>`;c.appendChild(x)})}
 async function loadAds(){
-  if(!supabaseClient)return;
+  if(!supabaseClient){console.info("PASONG ads are unavailable until the homepage has a configured public ads source.");return;}
   const section=document.getElementById("pasongAdsSection"),box=document.getElementById("pasongAds"),mobileBox=document.getElementById("mobileAd");
   if(section){section.style.display="none";if(box)box.innerHTML=""}if(mobileBox)mobileBox.innerHTML="";
   const now=new Date().toISOString();
@@ -561,8 +585,11 @@ async function loadAds(){
     else if(genericTarget && djMixCampaign) target="djs.html";
     else if(genericTarget && /\b(producer beats|free beats|beats|beat store)\b/.test(campaignText)) target="beats.html";
     else if(genericTarget && /\b(dj|djs|mix|mixes)\b/.test(campaignText)) target="djs.html";
-    card.href=target||"#";
-    if(/^https?:\/\//i.test(target)){card.target="_blank";card.rel="noopener noreferrer"}
+    // Never allow javascript:, data:, or other executable ad destinations.
+    let safeTarget="#";
+    try{const parsed=new URL(target||"#",location.href);if(["http:","https:"].includes(parsed.protocol))safeTarget=parsed.href;}catch{}
+    card.href=safeTarget;
+    if(/^https?:\/\//i.test(safeTarget)&&new URL(safeTarget).origin!==location.origin){card.target="_blank";card.rel="noopener noreferrer"}
     const type=String(a.media_type||a.type||"").toLowerCase();
     const isVideo=type==="video"||!!a.video_url||(!!a.media_url&&/\.(mp4|webm|ogg|mov)(\?|#|$)/i.test(a.media_url));
     const url=isVideo?(a.video_url||a.media_url):(a.image_url||a.media_url);
@@ -597,6 +624,7 @@ async function updateMobileNotificationBadge(){
   if(!badges.length)return;
   const show=count=>badges.forEach(b=>{const n=Number(count||0);b.textContent=n>99?"99+":String(n);b.hidden=n<=0});
   try{
+    if(!supabaseClient){show(0);return;}
     const {data:{user},error:authError}=await supabaseClient.auth.getUser();
     if(authError)throw authError;
     if(!user){show(0);return}
@@ -619,9 +647,9 @@ async function init(){
   try{
     let response=null,payload={},lastError=null;
     /* Retry temporary Render wake-ups and gateway/network failures. */
-    for(let attempt=1;attempt<=3;attempt++){
+    for(let attempt=1;attempt<=2;attempt++){
       const controller=new AbortController();
-      const timeout=setTimeout(()=>controller.abort(),40000);
+      const timeout=setTimeout(()=>controller.abort(),15000);
       try{
         response=await fetch(`${PASONG_API_BASE}/api/songs`,{
           headers:{"Accept":"application/json"},
@@ -633,9 +661,9 @@ async function init(){
         const errorBody=await response.json().catch(()=>({}));
         lastError=new Error(errorBody.error||`Song catalogue request failed (HTTP ${response.status})`);
         if(!retryable||attempt===3)throw lastError;
-      }catch(error){lastError=error;if(attempt===3)throw error;}
+      }catch(error){lastError=error;if(attempt===2)throw error;}
       finally{clearTimeout(timeout);}
-      await new Promise(resolve=>setTimeout(resolve,attempt*2500));
+      await new Promise(resolve=>setTimeout(resolve,attempt*1200));
     }
     if(!response||!response.ok)throw lastError||new Error("Unable to connect to the PASONG API");
     const pricing=payload.pricing||payload;
@@ -650,21 +678,25 @@ async function init(){
     artistMap={};
     const artistsById=new Map();
     songs.forEach(song=>{
-      const profile=song.artist||song.artist_profile||song.artist_profiles;
-      if(profile){
-        if(profile.id)artistMap[profile.id]=profile;
-        if(profile.user_id)artistMap[profile.user_id]=profile;
-        if(profile.id)artistsById.set(profile.id,profile);
+      let profile=song.artist||song.artist_profile||song.artist_profiles;
+      if(Array.isArray(profile))profile=profile[0];
+      if(profile&&typeof profile==="object"){
+        const normalized={...profile,profile_image_url:profile.profile_image_url||profile.profile_photo_url||profile.avatar_url||profile.image_url||""};
+        [profile.id,profile.user_id,song.artist_id,song.artist_profile_id,song.artist_user_id].filter(Boolean).forEach(id=>artistMap[String(id)]=normalized);
+        if(profile.id)artistsById.set(String(profile.id),normalized);
       }
     });
+    await loadArtistMap();
+    Object.values(artistMap).forEach(profile=>{if(profile?.id)artistsById.set(String(profile.id),profile)});
     const artists=[...artistsById.values()];
     heroSongs=songs.slice(0,5);updateHero();restartHero();
-    render("trendingSongs",songs.slice(0,8));render("latestSongs",songs);render("downloadSongs",songs.slice(0,8));render("ugandaSongs",songs.slice(0,8));render("countdownSongs",songs.slice(0,8));render("djMixes",songs.slice(0,8));
-    renderDesktopCountdown(songs);renderMobile("mobileTrending",songs.slice(0,5),"cards");renderMobile("mobileLatest",songs,"cards");renderMobile("mobileCharts",songs.slice(0,5),"list");
+    render("trendingSongs",songs.slice(0,8));render("latestSongs",songs.slice(0,12));render("downloadSongs",songs.slice(0,8));render("ugandaSongs",songs.slice(0,8));render("countdownSongs",songs.slice(0,8));render("djMixes",songs.slice(0,8));
+    renderDesktopCountdown(songs);renderMobile("mobileTrending",songs.slice(0,5),"cards");renderMobile("mobileLatest",songs.slice(0,8),"cards");renderMobile("mobileCharts",songs.slice(0,5),"list");
     renderMobileArtists(artists);renderProducers(artists);
     const box=document.getElementById("popularArtists");
     if(box){box.innerHTML="";artists.slice(0,6).forEach(a=>{const n=a.performing_name||a.stage_name||a.artist_name||"Artist",x=document.createElement("a");x.className="artist-card";x.href=`artist.html?id=${encodeURIComponent(a.id)}`;x.innerHTML=`<img class="artist-image" src="${esc(a.profile_image_url||a.avatar_url||"https://via.placeholder.com/200?text=Artist")}" alt=""><div class="artist-name">${esc(n)}</div><div class="artist-role">Artist</div>`;box.appendChild(x)})}
     if(!songs.length){heroSongs=[];updateHero()}
+    optimizeImages();
   }catch(error){
     console.error("PASONG homepage songs failed:",error);
     const message=`<div class="pasong-load-error">Music could not load: ${esc(error.name==="AbortError"?"The PASONG API took too long to respond.":(error.message||"Connection error"))}. Please refresh and try again.</div>`;
